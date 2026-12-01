@@ -479,8 +479,9 @@ export function apiRoutes(deps: RouteDeps) {
       return { ok: true };
     });
 
+    // Who claimed which team is for the owner alone (they asked for it), so the coordinator doesn't see this screen.
     api.get("/leagues/:leagueId/members", async (request) => {
-      const { league } = await access(request, MANAGERS);
+      const { league } = await access(request, OWNER);
       const members = await db.member.findMany({
         where: { leagueId: league.id },
         include: { user: true, facts: { orderBy: { createdAt: "asc" } } },
@@ -509,7 +510,7 @@ export function apiRoutes(deps: RouteDeps) {
     }
 
     api.post("/leagues/:leagueId/members/:memberId/unlink", async (request) => {
-      const { league, user } = await access(request, MANAGERS);
+      const { league, user } = await access(request, OWNER);
       const member = await memberParam(request, league);
       if (member.userId === null) throw new ApiError(409, "not_linked");
 
@@ -520,7 +521,7 @@ export function apiRoutes(deps: RouteDeps) {
 
     // Takes effect from the next gameweek's fees. What's already owed or paid stays, so no money moves here.
     api.post("/leagues/:leagueId/members/:memberId/status", async (request) => {
-      const { league, user } = await access(request, MANAGERS);
+      const { league, user } = await access(request, OWNER);
       const member = await memberParam(request, league);
       const status = body(request).status;
       if (status !== "active" && status !== "paused") throw badRequest();
@@ -532,7 +533,7 @@ export function apiRoutes(deps: RouteDeps) {
     });
 
     api.post("/leagues/:leagueId/members/:memberId/facts", async (request) => {
-      const { league, user } = await access(request, MANAGERS);
+      const { league, user } = await access(request, OWNER);
       const member = await memberParam(request, league);
       if (member.roastOptOut) throw new ApiError(409, "opted_out");
 
@@ -543,7 +544,7 @@ export function apiRoutes(deps: RouteDeps) {
     });
 
     api.delete("/leagues/:leagueId/members/:memberId/facts/:factId", async (request) => {
-      const { league, user } = await access(request, MANAGERS);
+      const { league, user } = await access(request, OWNER);
       const member = await memberParam(request, league);
       const factId = paramNumber((request.params as { factId: string }).factId);
 

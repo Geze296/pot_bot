@@ -27,6 +27,29 @@ function AddFact({ busy, onAdd }: { busy: boolean; onAdd: (fact: string) => Prom
   );
 }
 
+/** How many teams are claimed, and whose aren't yet, so the owner knows who to chase. */
+function ClaimSummary({ members }: { members: Member[] }) {
+  const playing = members.filter((member) => member.status !== "left");
+  const unclaimed = playing.filter((member) => member.userId === null);
+  return (
+    <Card title={text("web.members.summary", { claimed: playing.length - unclaimed.length, total: playing.length })}>
+      {unclaimed.length === 0 ? (
+        <p>{text("web.members.allClaimed")}</p>
+      ) : (
+        <>
+          <p className="muted small">{text("web.members.notClaimedYet")}</p>
+          {unclaimed.map((member) => (
+            <div className="item row" key={member.id}>
+              <span className="strong">{member.manager}</span>
+              <span className="muted">{member.team}</span>
+            </div>
+          ))}
+        </>
+      )}
+    </Card>
+  );
+}
+
 export function MembersScreen({ leagueId, role }: { leagueId: number; role: Role }) {
   const { data, error, reload } = useLoad<Members>(`/leagues/${leagueId}/members`);
   const action = useAction(reload);
@@ -38,6 +61,7 @@ export function MembersScreen({ leagueId, role }: { leagueId: number; role: Role
   return (
     <>
       <ActionNotices error={action.error} done={action.done} />
+      <ClaimSummary members={data.members} />
       <p className="muted hint">{text("web.members.linkHint")}</p>
       {data.members.map((member) => {
         const isCoordinator = member.userId !== null && member.userId === data.coordinatorUserId;

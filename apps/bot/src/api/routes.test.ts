@@ -131,7 +131,6 @@ describe("A1: who can do what", () => {
   ];
   const MANAGERS: Check[] = [
     ["payments", "GET", () => `/leagues/${leagueId}/payments`],
-    ["members", "GET", () => `/leagues/${leagueId}/members`],
     ["rules", "GET", () => `/leagues/${leagueId}/rules`],
     ["audit", "GET", () => `/leagues/${leagueId}/audit`],
     ["ledger export", "POST", () => `/leagues/${leagueId}/ledger/send`],
@@ -142,15 +141,16 @@ describe("A1: who can do what", () => {
     ["score", "POST", () => `/leagues/${leagueId}/results/10/score`, {}],
     ["winner", "POST", () => `/leagues/${leagueId}/results/10/winner`, {}],
     ["payout", "POST", () => `/leagues/${leagueId}/results/10/payout`, {}],
-    ["status", "POST", async () => `/leagues/${leagueId}/members/${(await memberOf(KINGS)).id}/status`, {}],
-    ["unlink", "POST", async () => `/leagues/${leagueId}/members/${(await memberOf(JAZZ)).id}/unlink`],
-    ["fact", "POST", async () => `/leagues/${leagueId}/members/${(await memberOf(JAZZ)).id}/facts`, {}],
-    ["fact delete", "DELETE", async () => `/leagues/${leagueId}/members/${(await memberOf(JAZZ)).id}/facts/1`],
   ];
   const OWNER_ONLY: Check[] = [
     ["rule change", "POST", () => `/leagues/${leagueId}/rules`, { key: "entryFee", value: "50" }],
     ["persona", "POST", () => `/leagues/${leagueId}/persona`, { name: "pundit", spice: 2 }],
     ["coordinator", "POST", () => `/leagues/${leagueId}/coordinator`, {}],
+    ["members", "GET", () => `/leagues/${leagueId}/members`],
+    ["status", "POST", async () => `/leagues/${leagueId}/members/${(await memberOf(KINGS)).id}/status`, {}],
+    ["unlink", "POST", async () => `/leagues/${leagueId}/members/${(await memberOf(JAZZ)).id}/unlink`],
+    ["fact", "POST", async () => `/leagues/${leagueId}/members/${(await memberOf(JAZZ)).id}/facts`, {}],
+    ["fact delete", "DELETE", async () => `/leagues/${leagueId}/members/${(await memberOf(JAZZ)).id}/facts/1`],
   ];
   const statusOf = async ([, method, url, payload]: Check, person: Person) =>
     (await call(person, method, await url(), payload)).statusCode;
@@ -621,7 +621,7 @@ describe("members", () => {
   const urlFor = (id: number, end: string) => `/leagues/${leagueId}/members/${id}/${end}`;
 
   it("lists who claimed what", async () => {
-    const { members } = (await call(KIBROM, "GET", `/leagues/${leagueId}/members`)).json();
+    const { members } = (await call(OWNER, "GET", `/leagues/${leagueId}/members`)).json();
     const jazz = members.find((item: { team: string }) => item.team === "Jazz");
 
     expect(jazz).toMatchObject({ manager: "Yabets M", claimedBy: "Alice", status: "active", entry: JAZZ });
@@ -639,7 +639,7 @@ describe("members", () => {
 
   it("pausing is logged and leaves money alone, and stops next gameweek's fee", async () => {
     const jazz = await memberOf(JAZZ);
-    expect((await call(KIBROM, "POST", urlFor(jazz.id, "status"), { status: "paused" })).statusCode).toBe(200);
+    expect((await call(OWNER, "POST", urlFor(jazz.id, "status"), { status: "paused" })).statusCode).toBe(200);
 
     expect((await memberOf(JAZZ)).status).toBe("paused");
     expect((await obligationOf(JAZZ)).status).toBe("due");
@@ -651,26 +651,26 @@ describe("members", () => {
 
   it("refuses a status of left, which only FPL decides, and someone who left", async () => {
     const jazz = await memberOf(JAZZ);
-    expect((await call(KIBROM, "POST", urlFor(jazz.id, "status"), { status: "left" })).statusCode).toBe(400);
+    expect((await call(OWNER, "POST", urlFor(jazz.id, "status"), { status: "left" })).statusCode).toBe(400);
 
     await db.member.update({ where: { id: jazz.id }, data: { status: "left" } });
-    expect((await call(KIBROM, "POST", urlFor(jazz.id, "status"), { status: "active" })).json()).toEqual({
+    expect((await call(OWNER, "POST", urlFor(jazz.id, "status"), { status: "active" })).json()).toEqual({
       error: "member_left",
     });
   });
 
   it("adds and deletes facts, logged, and respects /nofun", async () => {
     const jazz = await memberOf(JAZZ);
-    expect((await call(KIBROM, "POST", urlFor(jazz.id, "facts"), { fact: "loves Arsenal" })).statusCode).toBe(200);
+    expect((await call(OWNER, "POST", urlFor(jazz.id, "facts"), { fact: "loves Arsenal" })).statusCode).toBe(200);
     const fact = await db.memberFact.findFirstOrThrow();
     expect(fact.fact).toBe("loves Arsenal");
 
-    expect((await call(KIBROM, "DELETE", urlFor(jazz.id, `facts/${fact.id}`))).statusCode).toBe(200);
+    expect((await call(OWNER, "DELETE", urlFor(jazz.id, `facts/${fact.id}`))).statusCode).toBe(200);
     expect(await db.memberFact.count()).toBe(0);
     expect(await db.auditLog.count({ where: { action: { in: ["fact.add", "fact.delete"] } } })).toBe(2);
 
     await db.member.update({ where: { id: jazz.id }, data: { roastOptOut: true } });
-    expect((await call(KIBROM, "POST", urlFor(jazz.id, "facts"), { fact: "x" })).json()).toEqual({
+    expect((await call(OWNER, "POST", urlFor(jazz.id, "facts"), { fact: "x" })).json()).toEqual({
       error: "opted_out",
     });
   });

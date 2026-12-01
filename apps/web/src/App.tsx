@@ -29,6 +29,18 @@ function tabsFor(league: LeagueRef): Tab[] {
   ];
   if (!canManage) return forEveryone;
 
+  // Who claimed which team is for the owner alone.
+  const ownerOnly: Tab[] =
+    league.role === "owner"
+      ? [
+          {
+            key: "members",
+            label: "web.tab.members",
+            screen: () => <MembersScreen leagueId={leagueId} role={league.role} />,
+          },
+        ]
+      : [];
+
   // What a member can't open isn't offered. The server refuses it anyway.
   return [
     forEveryone[0]!,
@@ -36,11 +48,7 @@ function tabsFor(league: LeagueRef): Tab[] {
     { key: "payments", label: "web.tab.payments", screen: () => <PaymentsScreen leagueId={leagueId} /> },
     forEveryone[2]!,
     forEveryone[3]!,
-    {
-      key: "members",
-      label: "web.tab.members",
-      screen: () => <MembersScreen leagueId={leagueId} role={league.role} />,
-    },
+    ...ownerOnly,
     { key: "rules", label: "web.tab.rules", screen: () => <RulesScreen leagueId={leagueId} /> },
     { key: "audit", label: "web.tab.audit", screen: () => <AuditScreen leagueId={leagueId} /> },
   ];
