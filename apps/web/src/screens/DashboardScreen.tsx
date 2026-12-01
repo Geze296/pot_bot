@@ -65,6 +65,17 @@ export function DashboardScreen({ leagueId }: { leagueId: number }) {
         </Card>
       )}
 
+      {data.yourDebts.length > 0 && (
+        <Card title={text("web.pay.debtTitle")}>
+          <p>
+            {text("web.pay.debt", {
+              amount: data.yourDebts.reduce((sum, debt) => sum + debt.amount, 0),
+              weeks: data.yourDebts.map((debt) => `GW${debt.event}`).join(", "),
+              receiver: data.receiver ?? text("reminder.theCoordinator"),
+            })}
+          </p>
+        </Card>
+      )}
       {data.yourPaymentInReview && <Card>{text("web.pay.inReview")}</Card>}
       {data.yourStatus?.status === "due" && !data.yourPaymentInReview && (
         <Card title={text("web.pay.title")}>
@@ -93,6 +104,12 @@ export function DashboardScreen({ leagueId }: { leagueId: number }) {
         <NameGroup label={text("web.fee.review")} names={data.inReview} />
         <NameGroup label={text("web.fee.due")} names={data.unpaid} />
         <NameGroup label={text("web.fee.waived")} names={data.out} />
+        {data.earlierDebts && (
+          <div className="name-group">
+            <h3>{text("web.dashboard.earlierDebts")}</h3>
+            <p>{data.earlierDebts}</p>
+          </div>
+        )}
       </Card>
     </>
   );

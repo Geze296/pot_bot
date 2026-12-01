@@ -4,7 +4,7 @@ import {
   checkSettleGate,
   manualOutcome,
   parseRules,
-  potFromObligations,
+  potFor,
   rankGameweek,
   settleGameweek,
   type LeagueRules,
@@ -21,8 +21,9 @@ import { postPendingAwards } from "./awards.js";
 import { applyCollectorFee, collectorOf, COLLECTOR_FEE, syncCollectorPayout } from "./collector.js";
 import { postPendingRecaps } from "./banter.js";
 import { claimMessage, releaseMessage } from "./message-log.js";
+import { settleUnchosen } from "./payments.js";
 import { closeDuePolls, postDuePolls, predictionLine, type PollApi } from "./predictions.js";
-import { sendPayoutCard } from "./payouts.js";
+import { sendPayoutCard, syncPrizeOffsets } from "./payouts.js";
 import { postDeadlineMessages, sendReminders } from "./reminders.js";
 import { isUniqueViolation } from "./users.js";
 
@@ -293,7 +294,7 @@ async function trySettle(deps: SettlementDeps, league: League, gameweek: Gamewee
   const inputs = await loadSettleInputs(db, gameweek);
   if (inputs.rows.length === 0) return false;
 
-  const pot = potFromObligations(inputs.obligations, gameweek.carryIn);
+  const pot = potFor(rules, inputs.obligations, gameweek.carryIn);
   const outcome = settleGameweek({
     rules,
     rows: inputs.rows,
@@ -306,6 +307,7 @@ async function trySettle(deps: SettlementDeps, league: League, gameweek: Gamewee
     await db.$transaction(async (tx) => {
       // The unique gameweek_id on results stops a second settle.
       const result = await tx.result.create({ data: { gameweekId: gameweek.id, ...resultData(outcome) } });
+      await syncPrizeOffsets(tx, league, result.id);
       await syncCollectorPayout(tx, league, result.id, now);
       await saveRanks(tx, gameweek.id, inputs.rows, rules);
       await tx.gameweek.update({ where: { id: gameweek.id }, data: { status: "settled", potAmount: pot } });
@@ -391,6 +393,7 @@ async function openAndLockGameweeks(db: PrismaClient, league: League, events: Fp
       await ensureObligations(tx, league, gameweek);
       if (now < deadline) return;
 
+      await settleUnchosen(tx, gameweek.id);
       const obligations = await tx.obligation.findMany({ where: { gameweekId: gameweek.id } });
       for (const obligation of obligations) {
         await tx.obligation.update({ where: { id: obligation.id }, data: applyDeadline(rules, obligation) });
@@ -564,6 +567,7 @@ export async function overrideScore(
       pot: gameweek.potAmount,
     });
     await tx.result.update({ where: { id: result.id }, data: resultData(outcome) });
+    await syncPrizeOffsets(tx, league, result.id);
     await syncCollectorPayout(tx, league, result.id, new Date());
     const nextLocked = await correctResult(tx, league, gameweek, result, outcome);
     return { outcome, nextLocked };
@@ -585,7 +589,7 @@ export async function overrideWinner(
 
   const { outcome, pot, nextLocked } = await db.$transaction(async (tx) => {
     const obligations = await tx.obligation.findMany({ where: { gameweekId: gameweek.id } });
-    const pot = gameweek.status === "settled" ? gameweek.potAmount : potFromObligations(obligations, gameweek.carryIn);
+    const pot = gameweek.status === "settled" ? gameweek.potAmount : potFor(rules, obligations, gameweek.carryIn);
     const outcome = manualOutcome({ rules, winnerIds, runnerUpIds, pot });
     const data = { ...resultData(outcome), source: "manual" as const };
 
@@ -595,6 +599,7 @@ export async function overrideWinner(
       create: { gameweekId: gameweek.id, ...data },
       update: data,
     });
+    await syncPrizeOffsets(tx, league, saved.id);
     await syncCollectorPayout(tx, league, saved.id, new Date());
     await tx.auditLog.create({
       data: {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyDeadline, buildObligations, potFromObligations } from "./obligations.js";
+import { applyDeadline, buildObligations, potFor, potFromObligations } from "./obligations.js";
 import { DEFAULT_RULES } from "./rules.js";
 
 describe("buildObligations", () => {
@@ -44,6 +44,10 @@ describe("applyDeadline", () => {
     expect(applyDeadline({ ...DEFAULT_RULES, lateRule: "lose_free_pass" }, unpaid)).toEqual(unpaid);
   });
 
+  it("owe (every week is owed): an unpaid fee stays due at the normal fee", () => {
+    expect(applyDeadline({ ...DEFAULT_RULES, lateRule: "owe" }, unpaid)).toEqual(unpaid);
+  });
+
   it("leaves paid obligations alone", () => {
     const paid = { ...unpaid, status: "paid" as const };
     expect(applyDeadline(DEFAULT_RULES, paid)).toEqual(paid);
@@ -66,5 +70,28 @@ describe("potFromObligations", () => {
       { amountDue: 100, status: "waived" as const },
     ];
     expect(potFromObligations(obligations, 2)).toBe(102);
+  });
+});
+
+describe("potFor", () => {
+  const week = [
+    ...Array.from({ length: 5 }, () => ({ amountDue: 100, status: "paid" as const })),
+    ...Array.from({ length: 3 }, () => ({ amountDue: 100, status: "due" as const })),
+    { amountDue: 0, status: "paid" as const },
+    { amountDue: 0, status: "paid" as const },
+  ];
+
+  it("under owe, counts every fee, paid or still owed: 10 players with 2 free passes make 800", () => {
+    expect(potFor({ ...DEFAULT_RULES, lateRule: "owe" }, week, 0)).toBe(800);
+  });
+
+  it("never counts a waived fee, and adds what carried in", () => {
+    const withWaived = [...week, { amountDue: 100, status: "waived" as const }];
+    expect(potFor({ ...DEFAULT_RULES, lateRule: "owe" }, withWaived, 3)).toBe(803);
+  });
+
+  it("under any other rule, is only what was paid", () => {
+    expect(potFor(DEFAULT_RULES, week, 0)).toBe(500);
+    expect(potFor({ ...DEFAULT_RULES, lateRule: "late_fee" }, week, 0)).toBe(500);
   });
 });

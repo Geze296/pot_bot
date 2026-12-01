@@ -64,6 +64,8 @@
 
 - [x] Mini App: a Message tab where the owner and coordinator write to the group (optionally @mentioning people) or privately to one member, sent as the bot. Only claimed members can be reached, and every message is in the audit log
 
+- [x] Every gameweek is owed (`/setrule lateRule owe`, with `whoCanWin everyone`): a missed fee stays owed, the pot counts every fee, an unpaid winner's debt comes off their prize, and payments for missed weeks are matched by caption or a "which week?" button. Debts show in `/owe`, `/status`, reminders, the deadline post and the Mini App
+
 - [x] Mini App: hall of fame and shame on the Ledger: most wins, biggest win, most runner-up finishes, longest run without a win
 
 ## Review before going live

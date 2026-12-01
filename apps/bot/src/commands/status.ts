@@ -5,6 +5,7 @@ import { t, toLanguage, type Language } from "../i18n/index.js";
 import { awardLines, latestAwards } from "../services/awards.js";
 import { SETUP_STATE } from "../services/league-setup.js";
 import { createLiveTables, type TableRow } from "../services/live-table.js";
+import { debtorList, openDebts, totalOf, weekList } from "../services/debts.js";
 import { currentObligation } from "../services/payments.js";
 import { leagueStatus } from "../services/reminders.js";
 import { ensureObligations } from "../services/settlement.js";
@@ -74,6 +75,8 @@ export function statusCommands({ db, fpl, now: nowDep }: BotDeps): Composer<Cont
     add("status.inReview", status.inReview);
     add("status.unpaid", status.unpaid);
     add("status.out", status.out);
+    const earlier = (await openDebts(db, league.id)).filter((debt) => debt.gameweek.fplEventId < gw);
+    if (earlier.length > 0) lines.push(t(language, "status.earlierDebts", { list: debtorList(earlier) }));
     return ctx.reply(lines.join("\n"));
   });
 
@@ -89,8 +92,21 @@ export function statusCommands({ db, fpl, now: nowDep }: BotDeps): Composer<Cont
 
     const lines: string[] = [];
     for (const member of members) {
+      const receiver = member.league.coordinatorTelebirrName ?? t(language, "reminder.theCoordinator");
+      const debts = await openDebts(db, member.leagueId, member.id);
+      if (debts.length > 0) {
+        lines.push(
+          t(language, "owe.debt", {
+            league: member.league.name,
+            total: totalOf(debts),
+            weeks: weekList(debts),
+            receiver,
+          }),
+        );
+      }
       const current = await currentObligation(db, member.league, member);
       if (!current || current.obligation.status !== "due") continue;
+      if (debts.some((debt) => debt.id === current.obligation.id)) continue;
 
       const { gameweek, obligation } = current;
       const inReview = await db.payment.count({ where: { obligationId: obligation.id, verifyStatus: "needs_review" } });

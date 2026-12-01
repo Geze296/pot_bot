@@ -4,6 +4,7 @@ import type { FplClient } from "@potbot/fpl";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { t } from "../i18n/index.js";
 import { personaSettings, PERSONAS, type PersonaName } from "../services/banter.js";
+import { debtorList, openDebts } from "../services/debts.js";
 import { leagueLedger, ledgerCsv } from "../services/ledger.js";
 import { createLiveTables } from "../services/live-table.js";
 import { SETUP_STATE } from "../services/league-setup.js";
@@ -185,6 +186,10 @@ export function apiRoutes(deps: RouteDeps) {
           ? await db.obligation.findFirst({ where: { gameweekId: status.gameweek.id, memberId: member.id } })
           : null;
 
+      const debts = await openDebts(db, league.id);
+      const earlier = status ? debts.filter((debt) => debt.gameweek.fplEventId < status.gameweek.fplEventId) : debts;
+      const yourDebts = member ? debts.filter((debt) => debt.memberId === member.id) : [];
+
       const yourReviews = yours
         ? await db.payment.count({ where: { obligationId: yours.id, verifyStatus: "needs_review" } })
         : 0;
@@ -195,6 +200,8 @@ export function apiRoutes(deps: RouteDeps) {
         team: member?.fplTeamName ?? null,
         yourStatus: yours ? { status: yours.status, reason: yours.reason, amountDue: yours.amountDue } : null,
         yourPaymentInReview: yourReviews > 0,
+        yourDebts: yourDebts.map((debt) => ({ event: debt.gameweek.fplEventId, amount: debt.amountDue })),
+        earlierDebts: debtorList(earlier),
         receiver: league.coordinatorTelebirrName,
         gameweek: status
           ? {

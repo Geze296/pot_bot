@@ -32,6 +32,7 @@ export function applyDeadline(rules: LeagueRules, obligation: ObligationTerms): 
     case "late_fee":
       return { amountDue: rules.lateFee, reason: "late_fee", status: "due" };
     case "lose_free_pass":
+    case "owe":
       return obligation;
   }
 }
@@ -39,4 +40,17 @@ export function applyDeadline(rules: LeagueRules, obligation: ObligationTerms): 
 /** The pot is the fees actually paid, plus leftover birr carried in. Overpayments don't grow it. */
 export function potFromObligations(obligations: Pick<ObligationTerms, "amountDue" | "status">[], carryIn: number) {
   return obligations.reduce((pot, item) => (item.status === "paid" ? pot + item.amountDue : pot), carryIn);
+}
+
+/**
+ * The pot for a gameweek. Under "owe" everyone pays every week, so it counts every fee, paid or still owed: 10 players
+ * with 2 free passes make 800 whoever has paid yet. Otherwise it's only what was paid. A waived fee never counts.
+ */
+export function potFor(
+  rules: LeagueRules,
+  obligations: Pick<ObligationTerms, "amountDue" | "status">[],
+  carryIn: number,
+): number {
+  if (rules.lateRule !== "owe") return potFromObligations(obligations, carryIn);
+  return obligations.reduce((pot, item) => (item.status === "waived" ? pot : pot + item.amountDue), carryIn);
 }

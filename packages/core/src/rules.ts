@@ -10,7 +10,8 @@ export interface LeagueRules {
   scoreMode: "net" | "gross";
   tieFirst: "split" | "tie_break";
   tieSecond: "all" | "tie_break";
-  lateRule: "not_eligible" | "late_fee" | "lose_free_pass";
+  /** "owe": every gameweek is owed, paid on time or not, and an unpaid fee stays owed after the deadline. */
+  lateRule: "not_eligible" | "late_fee" | "lose_free_pass" | "owe";
   /** Whole birr. Used only with lateRule "late_fee". */
   lateFee: number;
 }
@@ -36,7 +37,7 @@ export const RULE_OPTIONS = {
   scoreMode: ["net", "gross"],
   tieFirst: ["split", "tie_break"],
   tieSecond: ["all", "tie_break"],
-  lateRule: ["not_eligible", "late_fee", "lose_free_pass"],
+  lateRule: ["not_eligible", "late_fee", "lose_free_pass", "owe"],
 } as const;
 
 export class RuleError extends Error {}

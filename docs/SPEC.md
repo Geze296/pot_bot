@@ -54,7 +54,7 @@ With 10 players, and last week's winner and runner-up skipping their fee, a norm
 | Score used | FPL gameweek points after transfer hits | Before hits |
 | Tie for 1st | Split the pot equally | Tie-break by fewer hits, then overall rank |
 | Tie for 1st or 2nd | Everyone tied skips the next payment | Tie-break as above |
-| Late payment | Not eligible to win this gameweek | Pay 120 birr after the deadline; lose free passes |
+| Late payment | Not eligible to win this gameweek | Pay 120 birr after the deadline; lose free passes; **owe** (Office uses this): every week is owed, the pot counts every fee, anyone can win, and an unpaid winner's debt comes off their prize. A payment for a missed week is matched by the caption ("for GW12", "previous") or the payer picks the week with buttons |
 | Double or blank gameweeks | Treated as normal gameweeks | Double fee, double pot |
 
 **Rules worth adding for fun:**

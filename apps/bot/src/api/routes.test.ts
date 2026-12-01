@@ -605,6 +605,7 @@ describe("A2: the ledger", () => {
       won: 0,
       received: 0,
       net: -100,
+      owes: 0,
     };
     const csv = ledgerCsv({
       members: [row, { ...row, team: "Red, White" }, { ...row, team: "+SUM(1)" }, { ...row, team: "@cmd" }],

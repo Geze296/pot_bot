@@ -1,16 +1,52 @@
-import { currentReminderRound, potFromObligations, type ReminderRound } from "@potbot/core";
+import { currentReminderRound, parseRules, potFor, type ReminderRound } from "@potbot/core";
 import type { Gameweek, League, PrismaClient, User } from "@potbot/db";
 import { formatTimeLeft } from "../i18n/format.js";
 import { t, type Language, type MessageKey } from "../i18n/index.js";
 import { aiLine } from "./banter.js";
 import { claimMessage, releaseMessage } from "./message-log.js";
 import type { SettlementDeps } from "./settlement.js";
+import { debtorList, openDebts, totalOf, weekList } from "./debts.js";
 import { escapeHtml, mentionFor } from "./users.js";
 
 const languageOf = (user: User): Language => (user.language === "am" ? "am" : "en");
 
+/** Rounds that also remind people of fees still owed from earlier weeks: a few times a week, not every round. */
+const DEBT_ROUNDS = ["48h", "24h", "6h"];
+
+/** Privately reminds everyone who still owes for an earlier gameweek, once per round. */
+async function sendDebtReminders(deps: SettlementDeps, league: League, gameweek: Gameweek, round: ReminderRound) {
+  if (!DEBT_ROUNDS.includes(round.key)) return;
+  const { db, send } = deps;
+  const debts = (await openDebts(db, league.id)).filter((debt) => debt.gameweek.fplEventId < gameweek.fplEventId);
+  const byMember = new Map<number, typeof debts>();
+  for (const debt of debts) byMember.set(debt.memberId, [...(byMember.get(debt.memberId) ?? []), debt]);
+
+  for (const [memberId, own] of byMember) {
+    const user = own[0]!.member.user;
+    if (!user) continue;
+    const key = `debt:gw${gameweek.fplEventId}:${round.key}:member${memberId}`;
+    if (!(await claimMessage(db, league.id, key, "reminder"))) continue;
+    const language = languageOf(user);
+    try {
+      await send(
+        user.telegramId,
+        t(language, "reminder.debt", {
+          total: totalOf(own),
+          weeks: weekList(own),
+          receiver: league.coordinatorTelebirrName ?? t(language, "reminder.theCoordinator"),
+        }),
+      );
+    } catch (error) {
+      console.error(`Couldn't send a debt reminder to member ${memberId}:`, error);
+    }
+  }
+}
+
 async function sendRound(deps: SettlementDeps, league: League, gameweek: Gameweek, round: ReminderRound, now: Date) {
   const { db, send } = deps;
+  await sendDebtReminders(deps, league, gameweek, round);
+  // Under "owe" a miss isn't the end: it's owed later, and anyone can still win.
+  const tone = round.tone === "urgent" && parseRules(league.rules).lateRule === "owe" ? "urgentOwe" : round.tone;
   const obligations = await db.obligation.findMany({
     where: { gameweekId: gameweek.id, status: "due" },
     include: { member: { include: { user: true } }, payments: true },
@@ -28,7 +64,7 @@ async function sendRound(deps: SettlementDeps, league: League, gameweek: Gamewee
   const groupKey = `reminder:gw${gw}:${round.key}:group`;
   if (await claimMessage(db, league.id, groupKey, "reminder")) {
     const names = unpaid.map((item) => mentionFor(item.member)).join(", ");
-    const reminder = t("en", `reminder.group.${round.tone}` as MessageKey, {
+    const reminder = t("en", `reminder.group.${tone}` as MessageKey, {
       gw,
       names,
       left: formatTimeLeft("en", msLeft),
@@ -59,7 +95,7 @@ async function sendRound(deps: SettlementDeps, league: League, gameweek: Gamewee
     if (!(await claimMessage(db, league.id, key, "reminder"))) continue;
 
     const language = languageOf(user);
-    const text = t(language, `reminder.private.${round.tone}` as MessageKey, {
+    const text = t(language, `reminder.private.${tone}` as MessageKey, {
       gw,
       fee: amountDue,
       left: formatTimeLeft(language, msLeft),
@@ -103,10 +139,16 @@ export async function postDeadlineMessages(deps: SettlementDeps, league: League)
       include: { member: true, payments: true },
       orderBy: { memberId: "asc" },
     });
-    const playing = obligations.filter((item) => item.status === "paid");
+    // Under "owe" everyone plays: a fee not paid yet is still owed.
+    const owe = parseRules(league.rules).lateRule === "owe";
+    const playing = obligations.filter((item) => item.status === "paid" || (owe && item.status === "due"));
     const inReview = obligations.filter(
       (item) => item.status !== "paid" && item.payments.some((payment) => payment.verifyStatus === "needs_review"),
     );
+    const stillToPay = obligations.filter((item) => item.status === "due" && !inReview.includes(item));
+    const earlier = owe
+      ? (await openDebts(db, league.id)).filter((debt) => debt.gameweek.fplEventId < gameweek.fplEventId)
+      : [];
 
     const names = playing.map((item) =>
       item.reason === "free_pass"
@@ -124,7 +166,13 @@ export async function postDeadlineMessages(deps: SettlementDeps, league: League)
         t("en", "deadline.inReview", { names: inReview.map((item) => item.member.fplManagerName).join(", ") }),
       );
     }
-    lines.push(t("en", "deadline.pot", { pot: potFromObligations(obligations, gameweek.carryIn) }));
+    if (owe && stillToPay.length > 0) {
+      lines.push(
+        t("en", "deadline.stillToPay", { gw, names: stillToPay.map((item) => item.member.fplManagerName).join(", ") }),
+      );
+    }
+    if (earlier.length > 0) lines.push(t("en", "deadline.earlierDebts", { list: debtorList(earlier) }));
+    lines.push(t("en", "deadline.pot", { pot: potFor(parseRules(league.rules), obligations, gameweek.carryIn) }));
 
     try {
       await send(league.telegramChatId, lines.join("\n"));
@@ -167,7 +215,7 @@ export async function leagueStatus(db: PrismaClient, league: League): Promise<Le
 
   return {
     gameweek,
-    pot: potFromObligations(obligations, gameweek.carryIn),
+    pot: potFor(parseRules(league.rules), obligations, gameweek.carryIn),
     paid: namesWhere((item) => item.status === "paid" && item.reason !== "free_pass"),
     freePass: namesWhere((item) => item.reason === "free_pass"),
     inReview: namesWhere(pending),

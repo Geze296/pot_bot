@@ -40,6 +40,10 @@ export interface Dashboard {
   team: string | null;
   yourStatus: { status: string; reason: string; amountDue: number } | null;
   yourPaymentInReview: boolean;
+  /** Weeks whose deadline passed that you still owe for. */
+  yourDebts: { event: number; amount: number }[];
+  /** "Nat FC (GW12), asrat (GW12)": who still owes for earlier weeks. */
+  earlierDebts: string;
   receiver: string | null;
   gameweek: { event: number; deadlineAt: string; status: string } | null;
   pot: number;
@@ -122,6 +126,7 @@ export interface Ledger {
     won: number;
     received: number;
     net: number;
+    owes: number;
   }[];
   weeks: {
     gameweek: number;

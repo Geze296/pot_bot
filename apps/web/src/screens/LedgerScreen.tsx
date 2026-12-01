@@ -83,6 +83,7 @@ export function LedgerScreen({ leagueId }: { leagueId: number }) {
                   <span className="muted small">
                     {" "}
                     {text("web.ledger.summary", { paid: member.paidIn, won: member.won })}
+                    {member.owes > 0 && <> · {text("web.ledger.owes", { amount: member.owes })}</>}
                   </span>
                 </span>
                 <span className={`num strong ${member.net > 0 ? "gain" : member.net < 0 ? "loss" : ""}`}>

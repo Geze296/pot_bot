@@ -13,6 +13,8 @@ export interface LedgerMemberRow {
   /** What the coordinator has recorded sending them. */
   received: number;
   net: number;
+  /** Fees still owed for weeks whose deadline has passed. */
+  owes: number;
 }
 
 export interface LedgerWeekRow {
@@ -71,6 +73,11 @@ export async function leagueLedger(db: PrismaClient, leagueId: number): Promise<
         won: total?.won ?? 0,
         received: payouts.filter((payout) => payout.memberId === member.id).reduce((sum, item) => sum + item.amount, 0),
         net: total?.net ?? 0,
+        owes: gameweeks
+          .filter((gameweek) => gameweek.status !== "open")
+          .flatMap((gameweek) => gameweek.obligations)
+          .filter((obligation) => obligation.memberId === member.id && obligation.status === "due")
+          .reduce((sum, obligation) => sum + obligation.amountDue, 0),
       };
     })
     .sort((a, b) => b.net - a.net);

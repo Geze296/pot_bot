@@ -6,7 +6,9 @@ import { formatLocalTime } from "../i18n/format.js";
 import { t, toLanguage, type Language, type MessageKey } from "../i18n/index.js";
 import { SETUP_STATE } from "../services/league-setup.js";
 import { claimMessage } from "../services/message-log.js";
+import { asOpenFee, openDebts } from "../services/debts.js";
 import {
+  applyChoice,
   currentGameweek,
   currentObligation,
   decideReview,
@@ -14,6 +16,7 @@ import {
   markUnpaid,
   recordDecision,
   type AnyReviewReason,
+  type SubmitResult,
 } from "../services/payments.js";
 import { ensureUser } from "../services/users.js";
 import type { BotDeps } from "./deps.js";
@@ -46,6 +49,32 @@ export function paymentCommands(deps: BotDeps): Composer<Context> {
     return db.member.findFirst({ where: { leagueId, status: "active", user: { telegramId: BigInt(telegramId) } } });
   }
 
+  /** What a member still owes: earlier weeks first, then the week open for payment. */
+  async function owedFees(league: League, member: Member) {
+    const debts = (await openDebts(db, league.id, member.id)).map(asOpenFee);
+    const current = await currentObligation(db, league, member);
+    return current &&
+      current.obligation.status === "due" &&
+      !debts.some((fee) => fee.obligationId === current.obligation.id)
+      ? [...debts, asOpenFee({ ...current.obligation, gameweek: current.gameweek })]
+      : debts;
+  }
+
+  /** The group's message for a payment: this week with its pot, or weeks they missed, or both. */
+  function paidAnnouncement(member: Member, result: Extract<SubmitResult, { kind: "paid" }>): string {
+    const earlier = result.earlierWeeks.map((gw) => `GW${gw}`).join(", ");
+    if (!result.currentPaid) return t("en", "payments.paidDebtGroup", { name: member.fplManagerName, weeks: earlier });
+    if (earlier) {
+      return t("en", "payments.paidGroupWithDebt", {
+        name: member.fplManagerName,
+        gw: result.gameweek,
+        weeks: earlier,
+        pot: result.pot,
+      });
+    }
+    return t("en", "payments.paidGroup", { name: member.fplManagerName, gw: result.gameweek, pot: result.pot });
+  }
+
   async function sendForReview(
     ctx: Context,
     language: Language,
@@ -66,9 +95,22 @@ export function paymentCommands(deps: BotDeps): Composer<Context> {
       amount: known?.amount ?? unknown,
       time: known?.paidAt ? formatLocalTime(known.paidAt, league.timezone) : unknown,
     });
-    const keyboard = new InlineKeyboard()
-      .text(t("en", "review.approveButton"), `pay:approve:${review.paymentId}`)
-      .text(t("en", "review.rejectButton"), `pay:reject:${review.paymentId}`);
+    // Someone who owes more than one week: the coordinator picks the week as they approve.
+    const owed = await owedFees(league, member);
+    const keyboard = new InlineKeyboard();
+    if (owed.length > 1) {
+      for (const fee of owed) {
+        keyboard
+          .text(
+            t("en", "review.approveFor", { gw: fee.gameweek }),
+            `pay:approve:${review.paymentId}:${fee.obligationId}`,
+          )
+          .row();
+      }
+    } else {
+      keyboard.text(t("en", "review.approveButton"), `pay:approve:${review.paymentId}`);
+    }
+    keyboard.text(t("en", "review.rejectButton"), `pay:reject:${review.paymentId}`);
 
     const coordinator = await db.user.findUnique({ where: { id: league.coordinatorUserId ?? league.ownerUserId } });
     try {
@@ -82,13 +124,21 @@ export function paymentCommands(deps: BotDeps): Composer<Context> {
   }
 
   /** Checks one image on behalf of the member who paid, and acts on the answer. */
-  async function handleScreenshot(ctx: Context, league: League, member: Member, image: Image, isPrivate: boolean) {
+  async function handleScreenshot(
+    ctx: Context,
+    league: League,
+    member: Member,
+    image: Image,
+    isPrivate: boolean,
+    caption?: string,
+  ) {
     const language = toLanguage(ctx.from?.language_code);
 
     const current = await currentObligation(db, league, member);
-    if (!current) return ctx.reply(t(language, "payments.noGameweek"));
+    const debts = await openDebts(db, league.id, member.id);
+    if (!current && debts.length === 0) return ctx.reply(t(language, "payments.noGameweek"));
     // No reason to spend an AI call on someone with nothing to pay.
-    if (current.obligation.status === "paid") {
+    if (current?.obligation.status === "paid" && debts.length === 0) {
       return ctx.reply(t(language, "payments.alreadyPaid", { gw: current.gameweek.fplEventId }));
     }
     const seen = await db.messageLog.findUnique({
@@ -121,6 +171,7 @@ export function paymentCommands(deps: BotDeps): Composer<Context> {
       decision,
       now: now(),
       screenshot: { fileId: image.fileId, isPhoto: image.isPhoto },
+      ...(caption ? { caption } : {}),
     });
     switch (result.kind) {
       case "no_gameweek":
@@ -131,18 +182,36 @@ export function paymentCommands(deps: BotDeps): Composer<Context> {
         return ctx.reply(t(language, "payments.short", { amount: result.amount, due: result.due }));
       case "review":
         return sendForReview(ctx, language, league, member, image, result, decision);
+      case "choose": {
+        // Only they know which week they meant. The buttons work for them, or the owner and coordinator.
+        const keyboard = new InlineKeyboard();
+        const missed = new Set(debts.map((debt) => debt.id));
+        for (const fee of result.options) {
+          const label = missed.has(fee.obligationId)
+            ? "payments.missedWeek"
+            : fee.gameweek === current?.gameweek.fplEventId
+              ? "payments.thisWeek"
+              : "payments.upcomingWeek";
+          keyboard
+            .text(t(language, label, { gw: fee.gameweek }), `choose:${result.paymentId}:${fee.obligationId}`)
+            .row();
+        }
+        return ctx.reply(t(language, "payments.chooseWeek", { name: member.fplManagerName }), {
+          reply_markup: keyboard,
+        });
+      }
       case "paid": {
         if (result.lateFor !== undefined) {
           await ctx.reply(t(language, "payments.lateNextWeek", { late: result.lateFor, gw: result.gameweek }));
         }
-        const announcement = t("en", "payments.paidGroup", {
-          name: member.fplManagerName,
-          gw: result.gameweek,
-          pot: result.pot,
-        });
+        const announcement = paidAnnouncement(member, result);
         if (isPrivate) {
           await sendImage(ctx.api, Number(league.telegramChatId), image, { caption: announcement });
-          return ctx.reply(t(language, "payments.paidPrivate", { gw: result.gameweek }));
+          return ctx.reply(
+            result.currentPaid && result.earlierWeeks.length === 0
+              ? t(language, "payments.paidPrivate", { gw: result.gameweek })
+              : t(language, "payments.paidPrivateAny"),
+          );
         }
         // Sent to the group directly, which keeps the record of who paid.
         return ctx.api.sendMessage(ctx.chat!.id, announcement);
@@ -184,7 +253,7 @@ export function paymentCommands(deps: BotDeps): Composer<Context> {
       });
       if (members.length === 0) return ctx.reply(t(language, "payments.notLinked"));
       if (members.length > 1) return ctx.reply(t(language, "payments.whichLeague"));
-      return handleScreenshot(ctx, members[0]!.league, members[0]!, image, true);
+      return handleScreenshot(ctx, members[0]!.league, members[0]!, image, true, ctx.message.caption);
     }
 
     const league = await activeLeagueForChat(ctx.chat.id);
@@ -196,7 +265,7 @@ export function paymentCommands(deps: BotDeps): Composer<Context> {
       return;
     }
     if (!member) return ctx.reply(t(language, "payments.notLinked"));
-    return handleScreenshot(ctx, league, member, image, false);
+    return handleScreenshot(ctx, league, member, image, false, ctx.message.caption);
   });
 
   // Someone forgot the mention, or mentions the bot on a friend's photo. The photo's sender is who paid.
@@ -210,13 +279,15 @@ export function paymentCommands(deps: BotDeps): Composer<Context> {
     if (!league) return next();
     const member = await memberOf(league.id, original.from.id);
     if (!member) return ctx.reply(t(toLanguage(ctx.from.language_code), "payments.notLinked"));
-    return handleScreenshot(ctx, league, member, image, false);
+    const caption = [original.caption, ctx.message.text].filter(Boolean).join(" ");
+    return handleScreenshot(ctx, league, member, image, false, caption);
   });
 
-  composer.callbackQuery(/^pay:(approve|reject):(\d+)$/, async (ctx) => {
+  composer.callbackQuery(/^pay:(approve|reject):(\d+)(?::(\d+))?$/, async (ctx) => {
     const language = toLanguage(ctx.from.language_code);
     const approve = ctx.match[1] === "approve";
     const paymentId = Number(ctx.match[2]);
+    const obligationId = ctx.match[3] ? Number(ctx.match[3]) : undefined;
 
     const payment = await db.payment.findUnique({
       where: { id: paymentId },
@@ -230,11 +301,16 @@ export function paymentCommands(deps: BotDeps): Composer<Context> {
       return ctx.answerCallbackQuery({ text: t(language, "override.denied"), show_alert: true });
     }
 
-    const outcome = await decideReview(db, { paymentId, actorId: actor.id, approve });
+    const outcome = await decideReview(db, {
+      paymentId,
+      actorId: actor.id,
+      approve,
+      ...(obligationId ? { obligationId } : {}),
+    });
     await ctx.answerCallbackQuery();
     if (!outcome) return;
 
-    const { member, gameweek, pot } = outcome;
+    const { member, gameweek, pot, earlier } = outcome;
     await ctx.editMessageCaption({
       caption: t(language, approve ? "review.approved" : "review.rejected", {
         name: member.fplManagerName,
@@ -250,7 +326,9 @@ export function paymentCommands(deps: BotDeps): Composer<Context> {
     );
 
     if (!approve) return;
-    const announcement = t("en", "payments.paidGroup", { name: member.fplManagerName, gw: gameweek, pot });
+    const announcement = earlier
+      ? t("en", "payments.paidDebtGroup", { name: member.fplManagerName, weeks: `GW${gameweek}` })
+      : t("en", "payments.paidGroup", { name: member.fplManagerName, gw: gameweek, pot });
     const image = imageIn(ctx.callbackQuery.message as Message | undefined);
     const inGroup = ctx.chat?.id === Number(league.telegramChatId);
     if (image && !inGroup) {
@@ -258,6 +336,27 @@ export function paymentCommands(deps: BotDeps): Composer<Context> {
     } else {
       await ctx.api.sendMessage(Number(league.telegramChatId), announcement);
     }
+  });
+
+  composer.callbackQuery(/^choose:(\d+):(\d+)$/, async (ctx) => {
+    const language = toLanguage(ctx.from.language_code);
+    const result = await applyChoice(db, {
+      paymentId: Number(ctx.match[1]),
+      obligationId: Number(ctx.match[2]),
+      telegramId: ctx.from.id,
+    });
+    if (result.kind === "not_yours") {
+      return ctx.answerCallbackQuery({ text: t(language, "payments.chooseNotYours"), show_alert: true });
+    }
+    await ctx.answerCallbackQuery();
+    if (result.kind === "gone") return ctx.editMessageText(t(language, "payments.chooseGone"));
+
+    const { member, league, gameweek, pot, earlier } = result;
+    await ctx.editMessageText(t(language, "payments.chosen", { gw: gameweek }));
+    const announcement = earlier
+      ? t("en", "payments.paidDebtGroup", { name: member.fplManagerName, weeks: `GW${gameweek}` })
+      : t("en", "payments.paidGroup", { name: member.fplManagerName, gw: gameweek, pot });
+    await ctx.api.sendMessage(Number(league.telegramChatId), announcement);
   });
 
   /** The group's active league, if the sender may manage money there. Otherwise replies and returns nothing. */
