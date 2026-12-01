@@ -289,7 +289,8 @@ label {
 }
 
 input:not([type="checkbox"], [type="range"]),
-select {
+select,
+textarea {
   display: block;
   width: 100%;
   margin-top: 4px;
@@ -563,7 +564,34 @@ tbody tr:first-child td {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
+textarea:focus-visible,
 summary:focus-visible {
   outline: 2px solid var(--link);
   outline-offset: 2px;
+}
+
+textarea {
+  resize: vertical;
+  line-height: 1.4;
+}
+
+.mention-list {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.mention-list legend {
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  font-size: 15px;
+  color: var(--text);
 }

@@ -77,6 +77,7 @@ export async function auditNames(db: PrismaClient, leagueId: number, entries: Au
       else if (key === "gameweekId") result.gameweek = gameweekName(value);
       else if (key === "winnerMemberIds") result.winners = named(value);
       else if (key === "runnerUpMemberIds") result.runnersUp = named(value);
+      else if (key === "mention") result.mentioned = named(value);
       else if (Array.isArray(value)) result[key] = value.join(",");
       else result[key] = value;
     }

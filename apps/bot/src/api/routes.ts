@@ -11,7 +11,7 @@ import { decideReview, markPaid, markUnpaid, type ScreenshotRef } from "../servi
 import { recordPayout, type Share } from "../services/payouts.js";
 import { leagueStatus } from "../services/reminders.js";
 import { ensureObligations, overrideScore, overrideWinner, type SendOptions } from "../services/settlement.js";
-import { ensureUser } from "../services/users.js";
+import { ensureUser, escapeHtml, mentionFor } from "../services/users.js";
 import { auditNames } from "./audit-names.js";
 import { verifyInitData } from "./auth.js";
 
@@ -38,6 +38,10 @@ class ApiError extends Error {
 }
 
 const badRequest = () => new ApiError(400, "bad_request");
+
+/** Telegram allows 4096 characters, and the mentions need room too. */
+const MESSAGE_MAX_LENGTH = 2000;
+const MAX_MENTIONS = 50;
 
 function wholeNumber(value: unknown): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) throw badRequest();
@@ -479,9 +483,8 @@ export function apiRoutes(deps: RouteDeps) {
       return { ok: true };
     });
 
-    // Who claimed which team is for the owner alone (they asked for it), so the coordinator doesn't see this screen.
     api.get("/leagues/:leagueId/members", async (request) => {
-      const { league } = await access(request, OWNER);
+      const { league } = await access(request, MANAGERS);
       const members = await db.member.findMany({
         where: { leagueId: league.id },
         include: { user: true, facts: { orderBy: { createdAt: "asc" } } },
@@ -510,7 +513,7 @@ export function apiRoutes(deps: RouteDeps) {
     }
 
     api.post("/leagues/:leagueId/members/:memberId/unlink", async (request) => {
-      const { league, user } = await access(request, OWNER);
+      const { league, user } = await access(request, MANAGERS);
       const member = await memberParam(request, league);
       if (member.userId === null) throw new ApiError(409, "not_linked");
 
@@ -521,7 +524,7 @@ export function apiRoutes(deps: RouteDeps) {
 
     // Takes effect from the next gameweek's fees. What's already owed or paid stays, so no money moves here.
     api.post("/leagues/:leagueId/members/:memberId/status", async (request) => {
-      const { league, user } = await access(request, OWNER);
+      const { league, user } = await access(request, MANAGERS);
       const member = await memberParam(request, league);
       const status = body(request).status;
       if (status !== "active" && status !== "paused") throw badRequest();
@@ -533,7 +536,7 @@ export function apiRoutes(deps: RouteDeps) {
     });
 
     api.post("/leagues/:leagueId/members/:memberId/facts", async (request) => {
-      const { league, user } = await access(request, OWNER);
+      const { league, user } = await access(request, MANAGERS);
       const member = await memberParam(request, league);
       if (member.roastOptOut) throw new ApiError(409, "opted_out");
 
@@ -544,7 +547,7 @@ export function apiRoutes(deps: RouteDeps) {
     });
 
     api.delete("/leagues/:leagueId/members/:memberId/facts/:factId", async (request) => {
-      const { league, user } = await access(request, OWNER);
+      const { league, user } = await access(request, MANAGERS);
       const member = await memberParam(request, league);
       const factId = paramNumber((request.params as { factId: string }).factId);
 
@@ -625,6 +628,56 @@ export function apiRoutes(deps: RouteDeps) {
       );
       return { ok: true };
     });
+
+    /**
+     * A manager writes to the group, optionally @mentioning people, or privately to one member, as the bot. It goes out
+     * as the bot's own message, and the audit log keeps who sent what.
+     */
+    api.post("/leagues/:leagueId/messages", async (request) => {
+      const { league, user } = await access(request, MANAGERS);
+      const input = body(request);
+      const message = text(input.text, MESSAGE_MAX_LENGTH);
+      const claimed = { leagueId: league.id, userId: { not: null }, status: { not: "left" as const } };
+
+      if (input.to === "group") {
+        const ids = input.mention ?? [];
+        if (!Array.isArray(ids) || ids.length > MAX_MENTIONS) throw badRequest();
+        const mentionIds = [...new Set(ids.map(wholeNumber))];
+        const mentioned = await db.member.findMany({
+          where: { ...claimed, id: { in: mentionIds } },
+          include: { user: true },
+          orderBy: { fplManagerName: "asc" },
+        });
+        if (mentioned.length !== mentionIds.length) throw new ApiError(404, "not_found");
+
+        const mentions = mentioned.map((member) => mentionFor(member)).join(" ");
+        const html = mentions ? `${mentions}\n${escapeHtml(message)}` : escapeHtml(message);
+        await sendOrFail(league.telegramChatId, html);
+        await audit(league, user.id, "message.group", "league", league.id, {}, { text: message, mention: mentionIds });
+        return { ok: true };
+      }
+
+      if (input.to === "member") {
+        const member = await db.member.findFirst({
+          where: { ...claimed, id: wholeNumber(input.memberId) },
+          include: { user: true },
+        });
+        if (!member?.user) throw new ApiError(409, "not_linked");
+        await sendOrFail(member.user.telegramId, escapeHtml(message));
+        await audit(league, user.id, "message.dm", "member", member.id, {}, { text: message });
+        return { ok: true };
+      }
+      throw badRequest();
+    });
+
+    async function sendOrFail(chatId: bigint, html: string) {
+      try {
+        await deps.send(chatId, html, { parse_mode: "HTML" });
+      } catch (error) {
+        console.error("Couldn't send a message written in the app:", error);
+        throw new ApiError(502, "send_failed");
+      }
+    }
 
     api.post("/leagues/:leagueId/persona", async (request) => {
       const { league, user } = await access(request, OWNER);

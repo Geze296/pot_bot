@@ -60,7 +60,9 @@
 
 - [x] Mini App: Send me the screenshot on the review queue. Keeps Telegram's file reference, never the image, only while a payment is under review, and clears it once decided
 
-- [x] Mini App: the Members tab (who claimed which team) is for the owner alone, with a summary at the top: how many teams are claimed, and whose aren't yet
+- [x] Mini App: the Members tab starts with a summary for the owner and coordinator: how many teams are claimed, and whose aren't yet
+
+- [x] Mini App: a Message tab where the owner and coordinator write to the group (optionally @mentioning people) or privately to one member, sent as the bot. Only claimed members can be reached, and every message is in the audit log
 
 - [x] Mini App: hall of fame and shame on the Ledger: most wins, biggest win, most runner-up finishes, longest run without a win
 

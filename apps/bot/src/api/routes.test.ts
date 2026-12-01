@@ -17,7 +17,8 @@ const NAT_FC = 3052815;
 
 const harness = createHarness();
 const { db, fpl, world } = harness;
-const posts: { chatId: bigint; text: string }[] = [];
+const posts: { chatId: bigint; text: string; parseMode?: string }[] = [];
+let sendFails = false;
 const documents: { chatId: bigint; filename: string; content: string }[] = [];
 const screenshots: { chatId: bigint; fileId: string; isPhoto: boolean; caption: string }[] = [];
 let screenshotsFail = false;
@@ -57,8 +58,9 @@ beforeAll(async () => {
       fpl,
       botToken: TOKEN,
       now: () => NOW,
-      send: async (chatId, text) => {
-        posts.push({ chatId, text });
+      send: async (chatId, text, options) => {
+        if (sendFails) throw new Error("Forbidden: bot was blocked by the user");
+        posts.push({ chatId, text, ...(options?.parse_mode ? { parseMode: options.parse_mode } : {}) });
       },
       sendDocument: async (chatId, filename, content) => {
         if (documentsFail) throw new Error("Forbidden");
@@ -76,6 +78,7 @@ beforeEach(async () => {
   await clearDatabase(db);
   for (const key of Object.keys(world)) delete world[key as keyof typeof world];
   posts.length = 0;
+  sendFails = false;
   documents.length = 0;
   documentsFail = false;
   screenshots.length = 0;
@@ -141,16 +144,17 @@ describe("A1: who can do what", () => {
     ["score", "POST", () => `/leagues/${leagueId}/results/10/score`, {}],
     ["winner", "POST", () => `/leagues/${leagueId}/results/10/winner`, {}],
     ["payout", "POST", () => `/leagues/${leagueId}/results/10/payout`, {}],
-  ];
-  const OWNER_ONLY: Check[] = [
-    ["rule change", "POST", () => `/leagues/${leagueId}/rules`, { key: "entryFee", value: "50" }],
-    ["persona", "POST", () => `/leagues/${leagueId}/persona`, { name: "pundit", spice: 2 }],
-    ["coordinator", "POST", () => `/leagues/${leagueId}/coordinator`, {}],
+    ["message", "POST", () => `/leagues/${leagueId}/messages`, { to: "group", text: "hi" }],
     ["members", "GET", () => `/leagues/${leagueId}/members`],
     ["status", "POST", async () => `/leagues/${leagueId}/members/${(await memberOf(KINGS)).id}/status`, {}],
     ["unlink", "POST", async () => `/leagues/${leagueId}/members/${(await memberOf(JAZZ)).id}/unlink`],
     ["fact", "POST", async () => `/leagues/${leagueId}/members/${(await memberOf(JAZZ)).id}/facts`, {}],
     ["fact delete", "DELETE", async () => `/leagues/${leagueId}/members/${(await memberOf(JAZZ)).id}/facts/1`],
+  ];
+  const OWNER_ONLY: Check[] = [
+    ["rule change", "POST", () => `/leagues/${leagueId}/rules`, { key: "entryFee", value: "50" }],
+    ["persona", "POST", () => `/leagues/${leagueId}/persona`, { name: "pundit", spice: 2 }],
+    ["coordinator", "POST", () => `/leagues/${leagueId}/coordinator`, {}],
   ];
   const statusOf = async ([, method, url, payload]: Check, person: Person) =>
     (await call(person, method, await url(), payload)).statusCode;
@@ -614,6 +618,67 @@ describe("A2: the ledger", () => {
     expect(csv).toContain('"Red, White"');
     expect(csv).toContain("'+SUM(1)");
     expect(csv).toContain("'@cmd");
+  });
+});
+
+describe("send as the bot", () => {
+  const url = () => `/leagues/${leagueId}/messages`;
+  const audits = () => db.auditLog.findMany({ where: { action: { startsWith: "message." } }, orderBy: { id: "asc" } });
+
+  it("writes to the group, mentioning people, with the text kept as typed", async () => {
+    const jazz = await memberOf(JAZZ);
+    const response = await call(OWNER, "POST", url(), {
+      to: "group",
+      text: "Pay up <now> & smile",
+      mention: [jazz.id],
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(posts.at(-1)).toEqual({
+      chatId: BigInt(GROUP_ID),
+      text: `<a href="tg://user?id=${ALICE.id}">Alice</a>\nPay up &lt;now&gt; &amp; smile`,
+      parseMode: "HTML",
+    });
+    const [entry] = await audits();
+    expect(entry).toMatchObject({
+      action: "message.group",
+      after: { text: "Pay up <now> & smile", mention: [jazz.id] },
+    });
+  });
+
+  it("sends one member a private message, for the coordinator too, and logs it", async () => {
+    const jazz = await memberOf(JAZZ);
+    const response = await call(KIBROM, "POST", url(), { to: "member", memberId: jazz.id, text: "Your fee is due" });
+
+    expect(response.statusCode).toBe(200);
+    expect(posts.at(-1)).toMatchObject({ chatId: BigInt(ALICE.id), text: "Your fee is due" });
+    const [entry] = await audits();
+    expect(entry).toMatchObject({ action: "message.dm", entity: "member", entityId: jazz.id });
+  });
+
+  it("only reaches people who claimed a team, and refuses bad input", async () => {
+    const kings = await memberOf(KINGS);
+    const responses = await Promise.all([
+      call(OWNER, "POST", url(), { to: "member", memberId: kings.id, text: "hi" }),
+      call(OWNER, "POST", url(), { to: "group", text: "hi", mention: [kings.id] }),
+      call(OWNER, "POST", url(), { to: "group", text: "   " }),
+      call(OWNER, "POST", url(), { to: "group", text: "x".repeat(2001) }),
+      call(OWNER, "POST", url(), { to: "everyone", text: "hi" }),
+    ]);
+
+    expect(responses.map((response) => response.statusCode)).toEqual([409, 404, 400, 400, 400]);
+    expect(posts).toEqual([]);
+    expect(await audits()).toEqual([]);
+  });
+
+  it("says so when Telegram refuses it, and logs nothing", async () => {
+    sendFails = true;
+    const jazz = await memberOf(JAZZ);
+    const response = await call(OWNER, "POST", url(), { to: "member", memberId: jazz.id, text: "hi" });
+
+    expect(response.statusCode).toBe(502);
+    expect(response.json()).toEqual({ error: "send_failed" });
+    expect(await audits()).toEqual([]);
   });
 });
 
